@@ -32,7 +32,7 @@ func parseComposeInfo(info ComposeInfo, cmd *exec.Cmd) {
 
 	//Janus-controller
 	if info.ControllerPort == "" {
-		info.ControllerPort = "0"
+		info.ControllerPort = "8081" // unused by the holder, but docker compose refuses port 0
 	}
 	cmd.Env = append(cmd.Env, fmt.Sprintf("CONTROLLER_PORT=%s", info.ControllerPort))
 }
