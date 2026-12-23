@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +21,16 @@ func TestGenerateSeed(t *testing.T) {
 		assert.False(t, seen[seed], "seed generated twice")
 		seen[seed] = true
 	}
+}
+
+// Docker compose validates the controller port even when only the holder is deployed
+func TestParseComposeInfoControllerPort(t *testing.T) {
+	holder, issuer := exec.Command("docker"), exec.Command("docker")
+	parseComposeInfo(ComposeInfo{Name: "holder"}, holder)
+	parseComposeInfo(ComposeInfo{Name: "issuer", ControllerPort: "9000"}, issuer)
+
+	assert.Contains(t, holder.Env, "CONTROLLER_PORT=8081")
+	assert.Contains(t, issuer.Env, "CONTROLLER_PORT=9000")
 }
 
 // The CLI logs the agent info as json
