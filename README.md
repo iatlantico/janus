@@ -140,8 +140,16 @@ janus-cli deploy -h
 ```
 ## Development
 
-Janus was developed using go 1.20, Docker 20.10.24 and relies over ACA-py agents and docker automation. For diagrams and more details about the implementation, check [here](./docs/implementation.md).
+Janus was developed using go 1.25, Docker 20.10.24 and relies over ACA-py agents and docker automation. For diagrams and more details about the implementation, check [here](./docs/implementation.md).
+
+The issuer deploy requires Docker Compose 2.20.2 or newer.
 
 Before starting working it's required to run 	``` go generate ./... ``` so the docker files will be copied to the corresponding directories, required for the docker automation.
 
-For building the application use Make with the command ```make build-cli```. This will generate binaries for Linux, Mac and Windows on /bin folder. 
+For building the application use Make with the command ```make build-cli```. This will generate binaries for Linux, Mac and Windows on /bin folder.
+
+### Releasing a new version
+
+1. Set the new version on the controller image of `docker/docker-compose.yml`, for example `ghcr.io/iatlantico/janus-controller:1.1.0`, and merge it to `main`.
+2. Create and push the matching tag, for example `v1.1.0`. The `Publish controller image` workflow runs the tests and publishes the image.
+3. Run `go generate ./...` and `make build-cli`, and attach the binaries to the release. The image version is embedded on the CLI, so older binaries keep deploying the older image.

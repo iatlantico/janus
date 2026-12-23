@@ -48,9 +48,10 @@ func (c ControllerService) RequestProvision(body ProvisionBody) error {
 	if err != nil {
 		return err
 	}
+	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("provision request failed with status %v", req.Response.StatusCode)
+		return fmt.Errorf("provision request failed with status %v", res.StatusCode)
 	}
 
 	return nil

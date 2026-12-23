@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"time"
 
 	"github.com/Instituto-Atlantico/go-acapy-client"
@@ -37,10 +36,45 @@ func ChangeInvitations(issuer, holder *acapy.Client) (string, string, error) {
 	return invitationResponse.ConnectionID, connection.ConnectionID, nil
 }
 
+// GetOrCreateSchema returns schemaId when it exists on the ledger. Otherwise it returns
+// the schema with the given name and version owned by the issuer, registering it if needed.
+func GetOrCreateSchema(issuer *acapy.Client, schemaId, name, version string, attributes []string) (string, error) {
+	schema, err := issuer.GetSchema(schemaId)
+	if err != nil {
+		return "", err
+	}
+	if schema.ID != "" {
+		return schema.ID, nil
+	}
+
+	created, err := issuer.QuerySchemas(acapy.QuerySchemasParams{SchemaName: name, SchemaVersion: version})
+	if err != nil {
+		return "", err
+	}
+	if len(created) > 0 {
+		return created[0], nil
+	}
+
+	schema, err = issuer.RegisterSchema(name, version, attributes)
+	if err != nil {
+		return "", err
+	}
+	// the client does not report http errors, only leaves the response empty
+	if schema.ID == "" {
+		return "", fmt.Errorf("issuer agent could not register the schema %s:%s", name, version)
+	}
+
+	return schema.ID, nil
+}
+
 func CreateCredDef(issuer *acapy.Client, schemaId string) (string, error) {
 	credentialDefinition, err := issuer.CreateCredentialDefinition("default", false, 0, schemaId)
 	if err != nil {
 		return "", err
+	}
+	// the client does not report http errors, only leaves the response empty
+	if credentialDefinition == "" {
+		return "", fmt.Errorf("issuer agent could not create a credential definition for schema %s", schemaId)
 	}
 
 	return credentialDefinition, nil
@@ -77,7 +111,7 @@ func GetCredential(holder *acapy.Client, attr, value string) (acapy.Credential, 
 
 	credentials, err := holder.GetCredentials(1, 0, query)
 	if err != nil {
-		log.Fatal(err)
+		return acapy.Credential{}, err
 	}
 	if len(credentials) == 0 {
 		return acapy.Credential{}, errors.New("empty")
@@ -99,10 +133,9 @@ func CreateRequestPresentationForSensor(issuer *acapy.Client, credentialDefiniti
 	requestedAttributes := map[string]acapy.RequestedAttribute{
 		sensorName: acapy.RequestedAttribute{
 			Restrictions: []map[string]string{
+				// keys of the same map must all match, separate maps would be alternatives
 				{
-					"cred_def_id": "credentialDefinition",
-				},
-				{
+					"cred_def_id": credentialDefinition,
 					fmt.Sprintf("attr::%s::value", sensorName): "true",
 				},
 			},
@@ -165,13 +198,13 @@ func SendPresentationByID(holder *acapy.Client, request acapy.PresentationExchan
 
 	presentations, err := holder.QueryPresentationExchange(param)
 	if err != nil {
-		log.Fatal(err)
+		return err
+	}
+	if len(presentations) == 0 {
+		return fmt.Errorf("no presentation exchange found for thread %s", request.ThreadID)
 	}
 
 	_, err = holder.SendPresentationByID(presentations[0].PresentationExchangeID, proof)
-	if err != nil {
-		log.Fatal(err)
-	}
 
 	return err
 }
@@ -199,10 +232,5 @@ func generatePresentationByRequest(request acapy.PresentationExchangeRecord, cre
 
 // issuer verifies
 func VerifyPresentationByID(issuer *acapy.Client, sendPresentation acapy.PresentationExchangeRecord) (acapy.PresentationExchangeRecord, error) {
-	resp, err := issuer.VerifyPresentationByID(sendPresentation.PresentationExchangeID)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	return resp, err
+	return issuer.VerifyPresentationByID(sendPresentation.PresentationExchangeID)
 }

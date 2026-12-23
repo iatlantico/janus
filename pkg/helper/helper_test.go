@@ -57,6 +57,25 @@ func TestValidateSSHHostName(t *testing.T) {
 	})
 }
 
+func TestSSHHost(t *testing.T) {
+
+	t.Run("should return the host part", func(t *testing.T) {
+		host, err := SSHHost("rasp@192.168.0.5")
+
+		assert.NoError(t, err)
+		assert.Equal(t, "192.168.0.5", host)
+	})
+
+	for _, hostname := range []string{"rasp192.168.0.5", "@192.168.0.5", "rasp@", ""} {
+		hostname := hostname
+		t.Run("should fail for "+hostname, func(t *testing.T) {
+			_, err := SSHHost(hostname)
+
+			assert.Error(t, err)
+		})
+	}
+}
+
 func TestSliceContains(t *testing.T) {
 
 	t.Run("Should be true if strings are equals", func(t *testing.T) {

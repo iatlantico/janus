@@ -2,11 +2,12 @@ package agent_deploy
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"log"
-	"math/rand"
+	"math/big"
 	"net/http"
-	"time"
 )
 
 type registerDIDRequest struct {
@@ -22,18 +23,20 @@ type RegisterDIDResponse struct {
 	Verkey string `json:"verkey"`
 }
 
-func GenerateSeed() string {
+// GenerateSeed creates the 32 characters wallet seed, from which the agent keys are derived
+func GenerateSeed() (string, error) {
 	charset := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	length := 32
 
-	seededRand := rand.New(
-		rand.NewSource(time.Now().UnixNano()))
-
 	b := make([]byte, length)
 	for i := range b {
-		b[i] = charset[seededRand.Intn(len(charset))]
+		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(charset))))
+		if err != nil {
+			return "", err
+		}
+		b[i] = charset[index.Int64()]
 	}
-	return string(b)
+	return string(b), nil
 }
 
 func RegisterDID(seed, ledgerURL string) (string, error) {
@@ -54,6 +57,11 @@ func RegisterDID(seed, ledgerURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("ledger refused the DID registration with status %d", resp.StatusCode)
+	}
 
 	err = json.NewDecoder(resp.Body).Decode(&response)
 	if err != nil {
@@ -64,10 +72,13 @@ func RegisterDID(seed, ledgerURL string) (string, error) {
 }
 
 func ProvideDid() (seed, did string) {
-	seed = GenerateSeed()
+	seed, err := GenerateSeed()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Register DID
-	did, err := RegisterDID(seed, "http://dev.bcovrin.vonx.io")
+	did, err = RegisterDID(seed, "https://dev.bcovrin.vonx.io")
 	if err != nil {
 		log.Fatal(err)
 	}
