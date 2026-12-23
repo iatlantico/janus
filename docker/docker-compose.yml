@@ -3,6 +3,9 @@ version: "3.5"
 services:
   controller:
     image: ghcr.io/iatlantico/janus-controller:1.1.1
+    build: # used only when the image can't be pulled
+      context: https://github.com/iatlantico/janus.git#v1.1.1
+      dockerfile: docker/dockerfile.controller
     container_name: janus-controller
     command:
       [
