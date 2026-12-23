@@ -10,7 +10,7 @@ import (
 )
 
 type ComposeInfo struct {
-	Seed      string
+	Seed      string `json:"-"` // wallet secret, must not reach the logs
 	Name      string
 	HostName  string
 	Endpoint  string

@@ -4,8 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"reflect"
-	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,10 +32,56 @@ type Service struct {
 	ServerClient     *acapy.Client
 	Agents           map[string]*Device
 	CredDefinitionId string
+
+	// agentsMu guards Agents, which is read by the collector and written by the API handlers concurrently
+	agentsMu sync.RWMutex
 }
+
+const defaultSchemaId = "EZpfyRHcXuohyTvbgsrg7S:2:janus-sensors:1.0"
 
 var AllowedPermissions = []string{
 	"temperature", "humidity",
+}
+
+func (s *Service) setAgent(ip string, device *Device) {
+	s.agentsMu.Lock()
+	defer s.agentsMu.Unlock()
+	s.Agents[ip] = device
+}
+
+func (s *Service) getAgent(ip string) (*Device, bool) {
+	s.agentsMu.RLock()
+	defer s.agentsMu.RUnlock()
+	device, ok := s.Agents[ip]
+	return device, ok
+}
+
+func (s *Service) removeAgent(ip string) {
+	s.agentsMu.Lock()
+	defer s.agentsMu.Unlock()
+	delete(s.Agents, ip)
+}
+
+// snapshotAgents returns a copy of the agents map, safe to iterate without holding the lock
+func (s *Service) snapshotAgents() map[string]*Device {
+	s.agentsMu.RLock()
+	defer s.agentsMu.RUnlock()
+	snapshot := make(map[string]*Device, len(s.Agents))
+	for ip, device := range s.Agents {
+		snapshot[ip] = device
+	}
+	return snapshot
+}
+
+func (s *Service) agentIPs() []string {
+	s.agentsMu.RLock()
+	defer s.agentsMu.RUnlock()
+	ips := make([]string, 0, len(s.Agents))
+	for ip := range s.Agents {
+		ips = append(ips, ip)
+	}
+	sort.Strings(ips)
+	return ips
 }
 
 // @title janus-issuer
@@ -44,13 +89,18 @@ var AllowedPermissions = []string{
 func (s *Service) Init(serverAgentIp string) {
 	var err error
 
-	schemaId := "EZpfyRHcXuohyTvbgsrg7S:2:janus-sensors:1.0"
-
 	s.ServerClient = acapy.NewClient(fmt.Sprintf("http://%s:8002", serverAgentIp))
 	_, err = helper.TryUntilNoError(s.ServerClient.Status, 20)
 	if err != nil {
 		log.FatalLogger("Timeout when trying to connect with issuer aca-py agent")
 	}
+
+	// the ledger may be reset, so the default schema is not guaranteed to exist
+	schemaId, err := agents.GetOrCreateSchema(s.ServerClient, defaultSchemaId, "janus-sensors", "1.0", AllowedPermissions)
+	if err != nil {
+		log.FatalLogger(err)
+	}
+	log.InfoLogger("Using schema %s", schemaId)
 
 	// create cred definition
 	log.InfoLogger("Looking for a valid credential definition")
@@ -80,83 +130,93 @@ func (s *Service) RunCollector(timeoutInSeconds int) {
 
 	go func() {
 		for range ticker.C {
-			ips := reflect.ValueOf(s.Agents).MapKeys()
-			if len(ips) > 0 {
-				for _, ip := range ips {
-					agentIP := ip.String()
-					agentClient := s.Agents[agentIP]
-					go func(agentIP string, agentClient *Device) {
-						log.InfoLogger("Agent %s: Collecting sensor data", agentIP)
-						sensorData, err := sensors.CollectSensorData(agentIP, "5000")
-						if err != nil {
-							log.ErrorLogger("Agent %s: Error collecting sensor data: %s", agentIP, err)
-							runtime.Goexit() //interrupts the current routine
-						}
-						validatedData := make(map[string]any)
-						var wg sync.WaitGroup
-						for name, value := range sensorData {
-							wg.Add(1)
-							go func(name string, value any) {
-								defer wg.Done() // remove from wait group
-
-								log.InfoLogger("Agent %s: Device %s sensor has value %v", agentIP, name, value)
-
-								// request presentation proof for name
-								presentationRequest, err := agents.CreateRequestPresentationForSensor(s.ServerClient, s.CredDefinitionId, agentClient.ConnectionID, name)
-								if err != nil {
-									log.ErrorLogger("Agent %s: Error creating presentation request for sensor %s: %s", agentIP, name, err)
-									runtime.Goexit() //interrupts the current routine
-								}
-
-								time.Sleep(2 * time.Second)
-
-								credential, err := agents.GetCredential(agentClient.Client, "cred_def_id", s.CredDefinitionId)
-								if err != nil {
-									log.ErrorLogger("Agent %s: Error getting device credential: %s", agentIP, err)
-									runtime.Goexit() //interrupts the current routine
-								}
-
-								agents.SendPresentationByID(agentClient.Client, presentationRequest, credential)
-
-								// wait for presentation to be ready
-								_, err = helper.TryUntilNoError(func() ([]acapy.PresentationExchangeRecord, error) {
-									return agents.IsPresentationDone(s.ServerClient, presentationRequest.ThreadID)
-								}, 20)
-								if err != nil {
-									log.ErrorLogger("Agent %s: Timeout waiting for presentation done", agentIP)
-									runtime.Goexit() //interrupts the current routine
-								}
-
-								// if presentation is valid store value
-								log.InfoLogger("Agent %s: Validating device sensors permissions for sensor %s", agentIP, name)
-								result, err := agents.VerifyPresentationByID(s.ServerClient, presentationRequest)
-								if err != nil {
-									log.ErrorLogger("Agent %s: Error verifying presentation proof for sensor %s: %s", agentIP, name, err)
-									runtime.Goexit() //interrupts the current routine
-								}
-								if result.Verified == "true" {
-									validatedData[name] = value
-								}
-							}(name, value)
-						}
-
-						wg.Wait()
-
-						log.InfoLogger("Agent %s: Allowed sensor data %v", agentIP, validatedData)
-
-						// send sensor data to Dojot upon presentation proof
-						log.InfoLogger("Agent %s: Publishing message to Dojot", agentIP)
-						err = mqtt_pub.PublishMessage(agentClient.BrokerCredentials, validatedData)
-						if err != nil {
-							log.ErrorLogger("Agent %s: Error publishing message to mqtt Broker: %s", agentIP, err)
-						} else {
-							log.InfoLogger("Agent %s: Message sent to Dojot", agentIP)
-						}
-					}(agentIP, agentClient)
-				}
+			for agentIP, agentClient := range s.snapshotAgents() {
+				go s.collectAgent(agentIP, agentClient)
 			}
 		}
 	}()
+}
+
+func (s *Service) collectAgent(agentIP string, agentClient *Device) {
+	log.InfoLogger("Agent %s: Collecting sensor data", agentIP)
+	sensorData, err := sensors.CollectSensorData(agentIP, "5000")
+	if err != nil {
+		log.ErrorLogger("Agent %s: Error collecting sensor data: %s", agentIP, err)
+		return
+	}
+
+	validatedData := make(map[string]any)
+	var validatedMu sync.Mutex // validatedData is written by one goroutine per sensor
+	var wg sync.WaitGroup
+	for name, value := range sensorData {
+		wg.Add(1)
+		go func(name string, value any) {
+			defer wg.Done() // remove from wait group
+
+			log.InfoLogger("Agent %s: Device %s sensor has value %v", agentIP, name, value)
+
+			// request presentation proof for name
+			presentationRequest, err := agents.CreateRequestPresentationForSensor(s.ServerClient, s.CredDefinitionId, agentClient.ConnectionID, name)
+			if err != nil {
+				log.ErrorLogger("Agent %s: Error creating presentation request for sensor %s: %s", agentIP, name, err)
+				return
+			}
+
+			time.Sleep(2 * time.Second)
+
+			credential, err := agents.GetCredential(agentClient.Client, "cred_def_id", s.CredDefinitionId)
+			if err != nil {
+				log.ErrorLogger("Agent %s: Error getting device credential: %s", agentIP, err)
+				return
+			}
+
+			err = agents.SendPresentationByID(agentClient.Client, presentationRequest, credential)
+			if err != nil {
+				log.ErrorLogger("Agent %s: Error sending presentation for sensor %s: %s", agentIP, name, err)
+				return
+			}
+
+			// wait for presentation to be ready
+			_, err = helper.TryUntilNoError(func() ([]acapy.PresentationExchangeRecord, error) {
+				return agents.IsPresentationDone(s.ServerClient, presentationRequest.ThreadID)
+			}, 20)
+			if err != nil {
+				log.ErrorLogger("Agent %s: Timeout waiting for presentation done", agentIP)
+				return
+			}
+
+			// if presentation is valid store value
+			log.InfoLogger("Agent %s: Validating device sensors permissions for sensor %s", agentIP, name)
+			result, err := agents.VerifyPresentationByID(s.ServerClient, presentationRequest)
+			if err != nil {
+				log.ErrorLogger("Agent %s: Error verifying presentation proof for sensor %s: %s", agentIP, name, err)
+				return
+			}
+			if result.Verified == "true" {
+				validatedMu.Lock()
+				validatedData[name] = value
+				validatedMu.Unlock()
+			}
+		}(name, value)
+	}
+
+	wg.Wait()
+
+	log.InfoLogger("Agent %s: Allowed sensor data %v", agentIP, validatedData)
+
+	if len(validatedData) == 0 {
+		log.InfoLogger("Agent %s: No allowed sensor data to publish", agentIP)
+		return
+	}
+
+	// send sensor data to Dojot upon presentation proof
+	log.InfoLogger("Agent %s: Publishing message to Dojot", agentIP)
+	err = mqtt_pub.PublishMessage(agentClient.BrokerCredentials, validatedData)
+	if err != nil {
+		log.ErrorLogger("Agent %s: Error publishing message to mqtt Broker: %s", agentIP, err)
+	} else {
+		log.InfoLogger("Agent %s: Message sent to Dojot", agentIP)
+	}
 }
 
 // CreateProvision godoc
@@ -181,9 +241,17 @@ func createProvision(s *Service) {
 		var provisionBody controller_handlers.ProvisionBody
 		err := json.NewDecoder(r.Body).Decode(&provisionBody)
 
-		if !controller_handlers.ProvisionBodyIsValid(provisionBody) || err != nil {
+		if err != nil || !controller_handlers.ProvisionBodyIsValid(provisionBody) {
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprint(w, "Invalid body")
+
+			return
+		}
+
+		ip, err := helper.SSHHost(provisionBody.DeviceHostName)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, "Invalid body: deviceHostName must be on user@ip format")
 
 			return
 		}
@@ -191,7 +259,6 @@ func createProvision(s *Service) {
 		//create device object
 		device := Device{}
 
-		ip := strings.Split(provisionBody.DeviceHostName, "@")[1]
 		device.Client = acapy.NewClient(fmt.Sprintf("http://%s:8002", ip))
 
 		device.BrokerCredentials = mqtt_pub.BrokerCredentials{
@@ -233,13 +300,9 @@ func createProvision(s *Service) {
 			invitationID, _, err := agents.ChangeInvitations(s.ServerClient, device.Client)
 			if err != nil {
 				log.ErrorLogger("Agent %s: %s", ip, err)
-				runtime.Goexit() //interrupts the current routine
+				return
 			}
 			device.ConnectionID = invitationID
-			if err != nil {
-				log.ErrorLogger("Agent %s: %s", ip, err)
-				runtime.Goexit() //interrupts the current routine
-			}
 
 			log.InfoLogger("Agent %s: Invitation accepted with ID %s", ip, invitationID)
 
@@ -250,19 +313,26 @@ func createProvision(s *Service) {
 			if err != nil && err.Error() == "empty" {
 				log.InfoLogger("Agent %s: No previously created credential found. Issuing a new credential", ip)
 
-				agents.IssueCredential(s.ServerClient, s.CredDefinitionId, device.ConnectionID, permissionList)
+				err = agents.IssueCredential(s.ServerClient, s.CredDefinitionId, device.ConnectionID, permissionList)
+				if err != nil {
+					log.ErrorLogger("Agent %s: Error issuing credential: %s", ip, err)
+					return
+				}
 				cred, err = helper.TryUntilNoError(func() (acapy.Credential, error) {
 					return agents.GetCredential(device.Client, "cred_def_id", s.CredDefinitionId)
 				}, 20)
 				if err != nil {
 					log.ErrorLogger("Agent %s: Timeout getting a credential", ip)
-					runtime.Goexit() //interrupts the current routine
+					return
 				}
+			} else if err != nil {
+				log.ErrorLogger("Agent %s: Error looking for a credential: %s", ip, err)
+				return
 			}
 
 			log.InfoLogger("Agent %s: Device credential %s ", ip, cred)
 
-			s.Agents[ip] = &device
+			s.setAgent(ip, &device)
 		}()
 	})
 }
@@ -277,7 +347,7 @@ func createProvision(s *Service) {
 // @Router /agents [get]
 func getAgents(s *Service) {
 	http.HandleFunc("/agents", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, reflect.ValueOf(s.Agents).MapKeys())
+		fmt.Fprint(w, s.agentIPs())
 	})
 }
 
@@ -292,6 +362,12 @@ func getAgents(s *Service) {
 // @Router /agents/{IpAddress} [delete]
 func deleteAgent(s *Service) {
 	http.HandleFunc("/agents/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			fmt.Fprintf(w, "Invalid method")
+			return
+		}
+
 		ip := strings.TrimPrefix(r.URL.Path, "/agents/")
 		if ip == "" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -299,12 +375,18 @@ func deleteAgent(s *Service) {
 			return
 		}
 
-		device := s.Agents[ip]
-		cred, err := agents.GetCredential(device.Client, "cred_def_id", s.CredDefinitionId) //issue new credential only if no previous created
+		device, ok := s.getAgent(ip)
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, "Agent %s not found", ip)
+			return
+		}
+
+		cred, err := agents.GetCredential(device.Client, "cred_def_id", s.CredDefinitionId)
 		if err != nil && err.Error() == "empty" {
 			log.InfoLogger("No credential found to delete")
 		} else if err != nil {
-			log.ErrorLogger("Error looking for credentials for agent", ip)
+			log.ErrorLogger("Error looking for credentials for agent %s: %s", ip, err)
 		} else {
 			log.InfoLogger("Deleting credential %s for agent %s", s.CredDefinitionId, ip)
 			err = agents.DeleteCredential(device.Client, cred.Referent)
@@ -313,8 +395,9 @@ func deleteAgent(s *Service) {
 			}
 		}
 
-		delete(s.Agents, ip)
+		s.removeAgent(ip)
 		log.InfoLogger(" The Device with ip %s was removed", ip)
+		w.WriteHeader(http.StatusNoContent)
 	})
 }
 

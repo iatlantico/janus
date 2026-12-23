@@ -2,6 +2,7 @@ package helper
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"regexp"
 	"strings"
@@ -53,6 +54,16 @@ func GetOutboundIP() (string, error) {
 func ValidateSSHHostName(hostName string) bool {
 	re := regexp.MustCompile("(?i)[A-Za-z]+@[A-Za-z-z0-9]+")
 	return re.MatchString(hostName)
+}
+
+// SSHHost extracts the host part of a user@host string. It returns an error
+// when the separator is missing or either side is empty.
+func SSHHost(hostName string) (string, error) {
+	user, host, found := strings.Cut(hostName, "@")
+	if !found || user == "" || host == "" {
+		return "", fmt.Errorf("invalid hostname %q: expected user@host format", hostName)
+	}
+	return host, nil
 }
 
 // Parses a string command to a slice filled with every single part of it.

@@ -1,0 +1,122 @@
+# Runs the whole janus flow on a single machine, with no raspberry pi or Dojot:
+# real ACA-Py agents, the controller built from this repository, a simulated sensor and a plain MQTT broker.
+#
+#   docker compose up -d --build     start
+#   docker compose logs -f mqtt      see the messages that reach the broker
+#   docker compose down -v           stop and discard everything
+#
+# Each start from scratch registers two test DIDs, a schema and a credential definition on the public
+# BCovrin dev ledger. Use `down -v`, not `down`: the wallets are discarded and the seeds must go with them.
+name: janus-local-test
+
+x-agent: &agent
+  image: bcgovimages/aries-cloudagent:py36-1.16-1_1.0.0-rc1
+  platform: linux/amd64
+  entrypoint: /bin/bash
+  volumes:
+    - seeds:/seeds:ro
+  depends_on:
+    register-dids:
+      condition: service_completed_successfully
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8002/status/ready', timeout=5)"]
+    interval: 5s
+    timeout: 6s
+    retries: 20
+  # same flags as docker/docker-compose.yml
+  command:
+    - -c
+    - >-
+      aca-py start --seed "$$(cat /seeds/$$ACAPY_LABEL)"
+      --inbound-transport http 0.0.0.0 8001 --outbound-transport http --admin 0.0.0.0 8002
+      --auto-accept-invites --auto-accept-requests --auto-ping-connection
+      --auto-respond-credential-proposal --auto-respond-credential-offer --auto-respond-credential-request
+      --auto-store-credential --auto-respond-presentation-proposal
+
+x-agent-env: &agent-env
+  ACAPY_ADMIN_INSECURE_MODE: "true"
+  ACAPY_AUTO_PROVISION: "true"
+  ACAPY_LOG_LEVEL: "info"
+  ACAPY_GENESIS_URL: "https://dev.bcovrin.vonx.io/genesis"
+  ACAPY_WALLET_TYPE: "indy"
+  ACAPY_WALLET_KEY: "walletkey"
+
+services:
+  register-dids:
+    image: python:3.12-alpine
+    volumes:
+      - seeds:/seeds
+    command:
+      - python
+      - -c
+      - |
+        import json, os, secrets, urllib.request
+        for name in ("issuer", "holder"):
+            path = "/seeds/" + name
+            if os.path.exists(path):
+                continue
+            seed = secrets.token_hex(16)
+            body = json.dumps({"alias": "", "seed": seed, "role": "ENDORSER"}).encode()
+            request = urllib.request.Request("https://dev.bcovrin.vonx.io/register", body, {"Content-Type": "application/json"})
+            print(name, "did:", json.load(urllib.request.urlopen(request, timeout=30))["did"])
+            open(path, "w").write(seed)
+
+  issuer:
+    <<: *agent
+    environment:
+      <<: *agent-env
+      ACAPY_LABEL: issuer
+      ACAPY_ENDPOINT: "http://issuer:8001"
+      ACAPY_WALLET_NAME: walletissuer
+
+  holder: # the device
+    <<: *agent
+    environment:
+      <<: *agent-env
+      ACAPY_LABEL: holder
+      ACAPY_ENDPOINT: "http://holder:8001"
+      ACAPY_WALLET_NAME: walletholder
+
+  sensor: # the device sensor API, on the same address as the holder agent
+    image: python:3.12-alpine
+    network_mode: "service:holder"
+    command:
+      - python
+      - -c
+      - |
+        import http.server, json, random
+        class Sensor(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"temperature": random.randint(18, 30), "humidity": random.randint(40, 80)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        http.server.HTTPServer(("0.0.0.0", 5000), Sensor).serve_forever()
+
+  controller:
+    build:
+      context: ../..
+      dockerfile: docker/dockerfile.controller
+    command: ["/janus-controller", "--server-agent-ip", "issuer", "--collector-time", "15"]
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      issuer:
+        condition: service_healthy
+      holder:
+        condition: service_healthy
+
+  broker:
+    image: eclipse-mosquitto:2
+    command: ["mosquitto", "-c", "/mosquitto-no-auth.conf"]
+
+  mqtt: # prints every message published on the broker
+    image: eclipse-mosquitto:2
+    command: ["mosquitto_sub", "-h", "broker", "-t", "#", "-v"]
+    restart: on-failure
+    depends_on:
+      - broker
+
+volumes:
+  seeds:

@@ -21,6 +21,8 @@ func CollectSensorData(ip, port string) (map[string]any, error) {
 		return nil, err
 	}
 
+	defer resp.Body.Close()
+
 	//{"temperature": "10", "humidity": "68"}
 	data := make(map[string]any)
 	err = json.NewDecoder(resp.Body).Decode(&data)

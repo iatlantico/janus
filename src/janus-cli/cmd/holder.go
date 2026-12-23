@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"runtime"
-	"strings"
 	"sync"
 
 	"github.com/Instituto-Atlantico/go-acapy-client"
@@ -60,6 +59,11 @@ func deployMultipleAgents() {
 	var wg sync.WaitGroup
 
 	for _, a := range body.Agents {
+		ip, err := helper.SSHHost(a.Hostname)
+		if err != nil {
+			log.Printf("skipping agent: %s\n", err)
+			continue
+		}
 
 		wg.Add(1)
 
@@ -68,10 +72,10 @@ func deployMultipleAgents() {
 			HostName:  a.Hostname,
 			AdminPort: "8002",
 			AgentPort: "8001",
-			Endpoint:  fmt.Sprintf("http://%s", strings.Split(a.Hostname, "@")[1]),
+			Endpoint:  fmt.Sprintf("http://%s", ip),
 		}
 
-		go func(agent yaml_parser.Agent, provision bool) {
+		go func(agent yaml_parser.Agent, ip string, provision bool) {
 			defer wg.Done()
 
 			log.Printf("deploying agent on %s device\n", agent.Hostname)
@@ -82,7 +86,6 @@ func deployMultipleAgents() {
 			}
 
 			if provision {
-				ip := strings.Split(agent.Hostname, "@")[1]
 				client := acapy.NewClient(fmt.Sprintf("http://%s:8002", ip))
 
 				log.Printf("Waiting for agent deploy on %s device\n", agent.Hostname)
@@ -113,21 +116,26 @@ func deployMultipleAgents() {
 
 				log.Println("Provisioning done for agent ", agent.Hostname)
 			}
-		}(a, provision)
+		}(a, ip, provision)
 	}
 	wg.Wait()
 }
 
 func deploySingleAgent() {
+	ip, err := helper.SSHHost(hostName)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	agent := agent_deploy.ComposeInfo{
 		Name:      "holder",
 		HostName:  hostName,
 		AdminPort: agentApiPort,
 		AgentPort: agentServicePort,
-		Endpoint:  fmt.Sprintf("http://%s", strings.Split(hostName, "@")[1]),
+		Endpoint:  fmt.Sprintf("http://%s", ip),
 	}
 
-	err := deployAgent(agent)
+	err = deployAgent(agent)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -136,7 +144,6 @@ func deploySingleAgent() {
 func deployAgent(agent agent_deploy.ComposeInfo) error {
 	// generate seed and did
 	seed, did := agent_deploy.ProvideDid()
-	log.Printf("Seed generated: %s\n", seed)
 	log.Printf("DiD registered: %s\n", did)
 
 	agent.Seed = seed

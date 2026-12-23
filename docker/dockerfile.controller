@@ -1,4 +1,4 @@
-FROM golang:1.20-alpine AS build_base
+FROM golang:1.26-alpine AS build_base
 
 # Set envs
 # ENV SERVER-AGENT-IP 192.168.0.12
@@ -17,7 +17,7 @@ RUN go mod tidy
 RUN go build -o ./out/janus-controller ./src/janus-controller
 
 # Start fresh from a smaller image
-FROM alpine:3.9 
+FROM alpine:3.22
 
 # Copy only binary
 COPY --from=build_base /tmp/janus/out/janus-controller /janus-controller

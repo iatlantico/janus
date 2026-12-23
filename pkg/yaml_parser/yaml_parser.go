@@ -33,10 +33,10 @@ func checkAgentRequiredFields(agent Agent) error {
 		emptyFields = append(emptyFields, "sensors")
 	}
 	if agent.Broker.IP == "" {
-		emptyFields = append(emptyFields, "broker.id")
+		emptyFields = append(emptyFields, "broker.ip")
 	}
 	if agent.Broker.ID == "" {
-		emptyFields = append(emptyFields, "broker.ip")
+		emptyFields = append(emptyFields, "broker.id")
 	}
 	if agent.Broker.Username == "" {
 		emptyFields = append(emptyFields, "broker.username")

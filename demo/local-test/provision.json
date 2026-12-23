@@ -1,0 +1,7 @@
+{
+  "deviceHostName": "rasp@holder",
+  "permissions": ["temperature"],
+  "brokerIp": "broker",
+  "brokerUsername": "admin:device1",
+  "brokerPassword": "admin"
+}

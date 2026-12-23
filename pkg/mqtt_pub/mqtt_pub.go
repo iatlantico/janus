@@ -16,17 +16,15 @@ type BrokerCredentials struct {
 	Password string
 }
 
-func PublishMessage(credentials BrokerCredentials, sensorData map[string]any) error {
-	publicationTopic := fmt.Sprintf("%s/attrs", credentials.Username)
-
+func newClientOptions(credentials BrokerCredentials) *mqtt.ClientOptions {
 	var f mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.Message) {
 		log.Printf("TOPIC: %s\n", msg.Topic())
 		log.Printf("MSG: %s\n", msg.Payload())
 	}
 
-	// mqtt.DEBUG = log.New(os.Stdout, "", 0)
-	mqtt.ERROR = log.New(os.Stdout, "", 0)
-	opts := mqtt.NewClientOptions().AddBroker(credentials.Ip + ":1883").SetClientID("dojot")
+	// The broker drops the older of two connections sharing a client ID, so each device
+	// uses its own username (tenant:deviceID)
+	opts := mqtt.NewClientOptions().AddBroker(credentials.Ip + ":1883").SetClientID(credentials.Username)
 
 	// Set username
 	opts.SetUsername(credentials.Username)
@@ -37,7 +35,16 @@ func PublishMessage(credentials BrokerCredentials, sensorData map[string]any) er
 	opts.SetDefaultPublishHandler(f)
 	opts.SetPingTimeout(1 * time.Second)
 
-	client := mqtt.NewClient(opts)
+	return opts
+}
+
+func PublishMessage(credentials BrokerCredentials, sensorData map[string]any) error {
+	publicationTopic := fmt.Sprintf("%s/attrs", credentials.Username)
+
+	// mqtt.DEBUG = log.New(os.Stdout, "", 0)
+	mqtt.ERROR = log.New(os.Stdout, "", 0)
+
+	client := mqtt.NewClient(newClientOptions(credentials))
 	if token := client.Connect(); token.Wait() && token.Error() != nil {
 		return token.Error()
 	}
