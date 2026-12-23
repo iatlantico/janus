@@ -11,9 +11,10 @@ A Credential is issued to the IoT device with a list of sensors it is allowed to
 1. [Janus](#Janus)
 2. [Workflow](#Workflow)
 3. [Usage](#Usage)
-    1. [Issuer and Controller](#Deploy-an-issuer-agent-and-janus-controller)
-    2. [Single Holder](#Deploy-a-holder-agent-on-IoT-device)
-    3. [Multiple holders](#Deploy-multiple-hosts-by-config-file)
+    1. [Getting janus-cli](#Get-janus-cli)
+    2. [Issuer and Controller](#Deploy-an-issuer-agent-and-janus-controller)
+    3. [Single Holder](#Deploy-a-holder-agent-on-IoT-device)
+    4. [Multiple holders](#Deploy-multiple-hosts-by-config-file)
 4. [Development](#Development)
 ## Workflow
 
@@ -61,7 +62,32 @@ sequenceDiagram
 
 For more details about usage, such as the deployment of Sensor Collectors on the IoT device, and how to run our target MQTT broker, Dojot, see our [Usage](./docs/usage.md) doc.
 
-> _**Important**_: Having Docker either in the host machine and IoT device is the only installation requirement of Janus.
+> _**Important**_: Having Docker either in the host machine and IoT device is the only installation requirement of Janus. The host machine needs Docker Compose 2.20.2 or newer, and Git to download the project.
+
+### Get janus-cli
+
+> _**Important**_: Don't use the v1.0.0 binaries from the releases page. They don't work with current Docker Compose, and the controller image they deploy can't issue credentials anymore.
+
+Download the project and build the CLI with Docker, there is no need to install Go:
+
+```
+git clone https://github.com/iatlantico/janus.git
+cd janus
+```
+
+Windows, on PowerShell:
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src -e GOOS=windows -e CGO_ENABLED=0 golang:1.26-alpine sh -c "go generate ./... && go build -buildvcs=false -o bin/janus-cli.exe ./src/janus-cli"
+```
+
+Linux (for Mac, use `GOOS=darwin`):
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src -e GOOS=linux -e CGO_ENABLED=0 golang:1.26-alpine sh -c "go generate ./... && go build -buildvcs=false -o bin/janus-cli ./src/janus-cli"
+```
+
+The next examples use `janus-cli`. Replace it with `.\bin\janus-cli.exe` on Windows, or `./bin/janus-cli` on Linux and Mac.
 
 ### Deploy an issuer agent and janus-controller
 
@@ -69,17 +95,21 @@ For more details about usage, such as the deployment of Sensor Collectors on the
 janus-cli deploy issuer 
 ```
 
-If you are running on WSL you need to pass the Network ip of your windows to the command.
+While the controller image is not published, a `denied` warning is expected. Docker Compose builds the image right after it, so the first deploy takes longer.
+
+The CLI detects the ip of the host machine, which the IoT devices must be able to reach. If it picks the wrong one, for example because of a VPN or WSL, pass the ip of your network adapter to the command. On Windows:
     
 ``` powershell
 ipconfig
 ```
 
-Pick the **IPv4** of the wifi network adapter and pass it to the flag device-ip
+Pick the **IPv4** of the wifi network adapter and pass it to the flag agent-ip
 
 ```cmd
-janus-cli deploy issuer --device-ip 192.168.0.1
+janus-cli deploy issuer --agent-ip 192.168.0.1
 ```
+
+If the port 8081 is already in use, choose another one with the flag controller-port.
 
 
 ### Deploy a holder agent on IoT device
