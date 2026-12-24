@@ -82,18 +82,7 @@ janus-cli deploy -h
 
 The steps are:
 
-1. Download janus from [github releases page](https://github.com/Instituto-Atlantico/janus/releases) and rename it as janus-cli
-
-```
-#linux:
-mv ./janus-cli_linux_amd64 ./janus-cli
-
-#mac
-mv ./janus-cli_darwin_amd64 ./janus-cli
-
-#windows: 
-ren janus-cli_windows_amd64 janus-cli
-```
+1. Build janus-cli as described on the [README](../README.md#get-janus-cli). Don't use the v1.0.0 binaries from the releases page, they don't work anymore.
 
 2. Deploy an agent on the rasp:
 
@@ -111,7 +100,7 @@ Use the username and ip of your device as the following <device-username>@<devic
 > janus-cli deploy issuer 
 ``` 
 
-4. Make a request to localhost:{controller-port}/provisioning with the device information:
+4. Make a request to localhost:{controller-port}/provision with the device information:
 
 Change the information for matching your device and sensor permissions
 
